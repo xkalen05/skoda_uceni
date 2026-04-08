@@ -1,0 +1,106 @@
+version: '3.8'
+
+networks:
+  traefik-net:
+    driver: overlay
+    attachable: true
+
+services:
+  traefik:
+    image: traefik:v2.11
+    command:
+      - "--api.insecure=true"
+      - "--providers.docker.swarmMode=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+      - "--providers.docker.network=demo_traefik-net"
+      - "--log.level=DEBUG"
+    ports:
+      - "80:80"        # Pro HTTP provoz zvenčí
+      - "8080:8080"    # Pro Traefik Dashboard (běžně se v produkci nedává takto otevřené)
+    environment:
+      - DOCKER_API_VERSION=1.41
+    volumes:
+      - "/var/run/docker.sock:/var/run/docker.sock:ro"
+    networks:
+      - traefik-net
+    deploy:
+      placement:
+        constraints:
+          - node.role == manager
+
+  web1:
+    image: traefik/whoami
+    networks:
+      - traefik-net
+    deploy:
+      labels:
+        - "traefik.enable=true"
+        - "traefik.http.routers.web1.rule=Host(`web1.test`)"
+        # PŘIDÁNO: Napojení web1 na middleware "ochranky"
+        - "traefik.http.routers.web1.middlewares=keycloak-auth"
+        - "traefik.http.services.web1.loadbalancer.server.port=80"
+      replicas: 1
+
+  oauth2-proxy:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.6.0
+    command:
+      - "--provider=oidc"
+      - "--client-id=traefik-proxy"
+      - "--client-secret=hk3gJ7WcwDY7786nF5dhoJWjbYxffFyL"
+      - "--oidc-issuer-url=http://192.168.0.6/realms/master"
+      - "--cookie-secret=OpooG1wTW20y2v25oY9N1A=="
+      - "--cookie-secure=false"
+      - "--upstream=static://202"
+      - "--reverse-proxy=true"
+      - "--email-domain=*"
+      - "--skip-provider-button=true"
+      - "--http-address=0.0.0.0:4180"
+      - "--redirect-url=http://web1.test/oauth2/callback"
+      - "--insecure-oidc-allow-unverified-email=true"
+      # FIX: Administrátor Keycloaku v demu nemá vyplněný email, oauth2-proxy na tom defaultně havaruje.
+      - "--oidc-email-claim=preferred_username"
+    networks:
+      - traefik-net
+    deploy:
+      labels:
+        - "traefik.enable=true"
+        # 1) Router: Abychom zachytili návrat /callback z Keycloaku
+        - "traefik.http.routers.oauth2-proxy.rule=Host(`web1.test`) && PathPrefix(`/oauth2/`)"
+        - "traefik.http.services.oauth2-proxy.loadbalancer.server.port=4180"
+        # 2) Middleware definice: Vytvoříme ten samotný "zpomalovák"
+        - "traefik.http.middlewares.keycloak-auth.forwardauth.address=http://oauth2-proxy:4180"
+        - "traefik.http.middlewares.keycloak-auth.forwardauth.trustForwardHeader=true"
+        - "traefik.http.middlewares.keycloak-auth.forwardauth.authResponseHeaders=X-Auth-Request-User,X-Auth-Request-Email"
+      replicas: 1
+
+  web2:
+    image: nginx:alpine
+    networks:
+      - traefik-net
+    deploy:
+      labels:
+        - "traefik.enable=true"
+        - "traefik.http.routers.web2.rule=Host(`web2.test`)"
+        - "traefik.http.services.web2.loadbalancer.server.port=80"
+      replicas: 2
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:24.0.1
+    command: start-dev
+    environment:
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
+      # Nezbytné pro běh za reverse proxy jako je Traefik:
+      KC_PROXY_HEADERS: "xforwarded"
+      KC_HTTP_ENABLED: "true"
+      # Vypnutí přísné kontroly hosta (jen pro lokální dev):
+      KC_HOSTNAME_STRICT: "false"
+    networks:
+      - traefik-net
+    deploy:
+      labels:
+        - "traefik.enable=true"
+        - "traefik.http.routers.keycloak.rule=Host(`auth.test`) || Host(`192.168.0.6`)"
+        - "traefik.http.services.keycloak.loadbalancer.server.port=8080"
+      replicas: 1

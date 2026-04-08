@@ -1,0 +1,50 @@
+---
+- name: Příprava prostředí, instalace Dockeru a Swarmu
+  hosts: localhost
+  connection: local
+  become: yes
+  tasks:
+    - name: Instalace základních závislostí a nástrojů
+      ansible.builtin.apt:
+        name:
+          - apt-transport-https
+          - ca-certificates
+          - curl
+          - software-properties-common
+        state: present
+        update_cache: yes
+
+    - name: Přidání oficiálního GPG klíče Dockeru
+      ansible.builtin.apt_key:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        state: present
+
+    - name: Přidání Docker repozitáře (předpokládáme Ubuntu)
+      ansible.builtin.apt_repository:
+        repo: deb [arch=amd64] https://download.docker.com/linux/ubuntu focal stable
+        state: present
+
+    - name: Instalace Docker Engine
+      ansible.builtin.apt:
+        name: 
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+        state: latest
+        update_cache: yes
+
+    - name: Zajištění spuštění služby Docker
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: yes
+
+    - name: Kontrola, zda už Swarm běží
+      ansible.builtin.command: docker info
+      register: docker_info
+      changed_when: false
+
+    - name: Inicializace Docker Swarm
+      ansible.builtin.command: docker swarm init
+      when: "'Swarm: inactive' in docker_info.stdout"
+      ignore_errors: true
